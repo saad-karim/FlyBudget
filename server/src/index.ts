@@ -37,6 +37,7 @@ import { plaidRouter } from './routes/plaid.js';
 import { simplefinRouter } from './routes/simplefin.js';
 import { enableBankingCallback, enableBankingRouter } from './routes/enableBanking.js';
 import { serverRouter } from './routes/server.js';
+import { createPersonalOsRouter } from './routes/personalOs.js';
 import { currencyRouter, setRateDownloader } from './routes/currency.js';
 import { DEFAULT_RATES_URL, fetchRates, fetchRatesIfDue } from './services/rateFetchService.js';
 import { assertSafeUrl } from './services/safeFetch.js';
@@ -71,6 +72,18 @@ app.disable('x-powered-by');
 app.use(proxyConfigWarning);
 app.use(hostGuard);
 app.use(originGuard);
+// This namespace has its own narrow credential and never reaches owner routes.
+// Keep host/origin/security guards, but do not require a desktop token or owner session.
+app.use(
+  '/api/personal-os',
+  securityHeaders,
+  hstsWhenSecure,
+  createPersonalOsRouter({
+    enabled: serverMode,
+    token: process.env.FLYBUDGET_REVIEW_TOKEN,
+    accountIds: process.env.FLYBUDGET_REVIEW_ACCOUNT_IDS,
+  }),
+);
 app.use(apiTokenGuard(process.env.FLYBUDGET_API_TOKEN));
 app.use(securityHeaders, hstsWhenSecure);
 // The Vite dev server and the packaged Electron app (which serves the client from
