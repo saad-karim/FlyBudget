@@ -10,6 +10,12 @@ import { inAccountBalance, isIncomeOrSpending, mainAmount } from '../services/ba
 import { currencyContext, todayIso, valueToday } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
 
+import {
+  emptyMonthTotals,
+  incomeExpenseTotals,
+  spendingByCategory,
+} from '../services/reportTotals.js';
+
 export const reportsRouter = Router();
 
 /** Longest range a report may cover, so a bad request can't make the server build millions of rows */
@@ -197,36 +203,7 @@ reportsRouter.get('/spending-by-category', (req, res) => {
   const range = optionalMonthParams(req, res);
   if (!range) return;
   const { from, to } = range;
-  // Only real spending: a split's parent row (its children carry the categories) and transfers
-  // have no category and would otherwise show up as "Uncategorized"; income categories aren't spending
-  const conditions = [
-    eq(transactions.isParent, 0),
-    isNull(transactions.transferTransactionId),
-    isIncomeOrSpending,
-    sql`coalesce(${categoryGroups.isIncome}, 0) = 0`,
-  ];
-  if (from) conditions.push(gte(transactions.date, monthBounds(from).from));
-  if (to) conditions.push(lte(transactions.date, monthBounds(to).to));
-
-  const rows = db
-    .select({
-      categoryId: transactions.categoryId,
-      categoryName: categories.name,
-      categoryIcon: categories.icon,
-      groupId: categoryGroups.id,
-      groupName: categoryGroups.name,
-      totalSpent: sql<number>`coalesce(sum(${mainAmount}), 0)`,
-    })
-    .from(transactions)
-    .leftJoin(categories, eq(transactions.categoryId, categories.id))
-    .leftJoin(categoryGroups, eq(categories.groupId, categoryGroups.id))
-    .where(and(...conditions))
-    .groupBy(transactions.categoryId)
-    .all();
-
-  res.json(
-    rows.filter((r) => r.totalSpent < 0).map((r) => ({ ...r, totalSpent: Math.abs(r.totalSpent) })),
-  );
+  res.json(spendingByCategory(from, to));
 });
 
 reportsRouter.get('/income-vs-expenses', (req, res) => {
@@ -235,47 +212,10 @@ reportsRouter.get('/income-vs-expenses', (req, res) => {
   const { from, to } = range;
   const months = monthRange(from, to);
 
-  // Single query grouped by month + isIncome. Like Spending by Category, uncategorized
-  // spending counts as an expense; transfers only move money, and a split counts once
-  // (through its parts).
-  const isIncome = sql<number>`coalesce(${categoryGroups.isIncome}, 0)`;
-  const txRows = db
-    .select({
-      month: sql<string>`strftime('%Y-%m', ${transactions.date})`,
-      isIncome,
-      total: sql<number>`coalesce(sum(${mainAmount}), 0)`,
-      outflowCount: sql<number>`sum(case when ${mainAmount} < 0 then 1 else 0 end)`,
-    })
-    .from(transactions)
-    .leftJoin(categories, eq(transactions.categoryId, categories.id))
-    .leftJoin(categoryGroups, eq(categories.groupId, categoryGroups.id))
-    .where(
-      and(
-        gte(transactions.date, monthBounds(from).from),
-        lte(transactions.date, monthBounds(to).to),
-        eq(transactions.isParent, 0),
-        isNull(transactions.transferTransactionId),
-        isIncomeOrSpending,
-      ),
-    )
-    .groupBy(sql`strftime('%Y-%m', ${transactions.date})`, isIncome)
-    .all();
-
-  type MonthData = { income: number; expenses: number; expenseNet: number; expenseCount: number };
-  const empty = (): MonthData => ({ income: 0, expenses: 0, expenseNet: 0, expenseCount: 0 });
-  const dataMap: Record<string, MonthData> = {};
-  for (const row of txRows) {
-    dataMap[row.month] ??= empty();
-    if (row.isIncome === 1) dataMap[row.month].income += row.total;
-    else {
-      dataMap[row.month].expenses += Math.abs(Math.min(row.total, 0));
-      dataMap[row.month].expenseNet += row.total;
-      dataMap[row.month].expenseCount += row.outflowCount ?? 0;
-    }
-  }
+  const dataMap = incomeExpenseTotals(from, to);
 
   const result = months.map((month) => {
-    const d = dataMap[month] ?? empty();
+    const d = dataMap[month] ?? emptyMonthTotals();
     return {
       month,
       income: d.income,
